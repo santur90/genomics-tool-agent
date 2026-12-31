@@ -134,6 +134,20 @@ The default remains `--backend native`. The LangGraph backend uses the same LLM 
 tool registry, sandbox, traces, step limit and optional `GTA_VERIFIER=rules` revision as the
 native agent.
 
+**Backend parity validation (offline).** No external LLM calls were made.
+
+- 10 direct test cases covered tool arguments and errors, step limits, repeated validation errors,
+  sandbox rejection, and verifier behavior.
+- 15 selected mock benchmark tasks passed with both backends: 15/15 task success, 100% tool selection,
+  100% argument accuracy, and 0% invalid-call rate.
+- The mock benchmark used the verifier in its default off mode and recorded 0 extra verifier LLM calls
+  for both backends; a separate parity test verified that a flagged answer triggers revision.
+- The relevant test suite reported 89 passed and 9 skipped; the skipped tests required unavailable
+  external tools.
+
+These results demonstrate consistency only for the tested scenarios, not equivalent performance with
+a real LLM. The full 37-task real-model benchmark has not yet been run with the LangGraph backend.
+
 ### Multi-tool retrieval example
 
 ```bash
@@ -200,10 +214,13 @@ Ids that appear verbatim in the user's own prompt are not counted as citations (
 ### Run it
 
 ```bash
-gta eval --mock --repeats 1                    # scripted answers; validates the harness, NOT a model score
-gta eval --mock --backend langgraph --repeats 1 # compare the two backends without LLM API calls
-gta eval --backend native --repeats 1          # real model baseline
-gta eval --backend langgraph --repeats 1       # real model, same task set and configuration
+# Offline mock evaluation (not a model score)
+gta eval --mock --backend native
+gta eval --mock --backend langgraph
+
+# Real-model evaluation (calls the configured LLM)
+gta eval --backend native --repeats 1
+gta eval --backend langgraph --repeats 1 --sleep 1
 gta eval --repeats 1 --sleep 1                 # real model from .env
 gta eval --category rag --repeats 3 --resume   # one category, resume after quota stops
 gta eval --model "<model id>"                  # override LLM_MODEL
@@ -211,7 +228,9 @@ gta eval --rescore <file>.done.jsonl           # recompute metrics offline from 
 ```
 
 Each result row stores the tasks version, the pinned knowledge store (path and raw-file sha256), and every tool call with its arguments and error. Mock runs are not model results and are not reported below.
-Each run also records its backend; reports and resumable files are kept separate for each backend. The
+The evaluation harness supports both native and LangGraph backends; reports and resumable files are kept
+separate for each backend. Published 37-task real-model results used the native backend; LangGraph
+real-model results are pending. The
 `verifier extra LLM calls` metric counts calls made during verifier revisions, not all model calls.
 Compare real-model runs with matching model, task version, fixture, verifier and repeat settings;
 mock scripts check execution parity but cannot establish whether a real model will behave identically.

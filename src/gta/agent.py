@@ -363,6 +363,7 @@ def _verify_and_revise(
     max_steps: int,
     trace_dir: Path | None,
     on_event: Callable[[dict[str, Any]], None] | None,
+    loop: Callable[..., AgentResult] | None = None,
 ) -> AgentResult:
     from gta.verify import format_issues, verify
 
@@ -379,7 +380,7 @@ def _verify_and_revise(
         messages.append({"role": "assistant", "content": result.answer or "(no final answer was produced)"})
     messages.append({"role": "user", "content": REVISION_PROMPT.format(issues=format_issues(report))})
     try:
-        rev = _run_loop(task, llm, MAX_REVISION_STEPS, trace_dir, on_event, _messages=messages)
+        rev = (loop or _run_loop)(task, llm, MAX_REVISION_STEPS, trace_dir, on_event, _messages=messages)
     except QuotaExhausted:
         raise
     except LLMError:  # keep the first answer if the revision call fails

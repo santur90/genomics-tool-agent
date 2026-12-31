@@ -121,6 +121,19 @@ then test enrichment of up-regulated genes with data/genesets/toy.gmt. Report th
 
 Expected behaviour: `run_deseq2`, then `run_ora` using the DESeq2 outputs, with a final answer naming `PATHWAY_UP` and quoting overlap and adjusted p-value from the tool output. Every step is written to `runs/<timestamp>/trace.jsonl`.
 
+### Optional LangGraph backend
+
+Install the extra and select it for `gta run`:
+
+```bash
+pip install -e ".[langgraph]"  # from a checkout
+gta run --backend langgraph "Inspect data/rnaseq/counts.tsv"
+```
+
+The default remains `--backend native`. The LangGraph backend uses the same LLM configuration,
+tool registry, sandbox, traces, step limit and optional `GTA_VERIFIER=rules` revision as the
+native agent. The benchmark command currently uses the native backend.
+
 ### Multi-tool retrieval example
 
 ```bash

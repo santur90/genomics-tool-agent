@@ -45,6 +45,35 @@ def test_run_shows_summary_for_successful_tool(monkeypatch):
     assert "summarize_vcf" in res.output and "Traceback" not in res.output
 
 
+def test_run_rejects_unknown_backend():
+    res = runner.invoke(cli.app, ["run", "task", "--backend", "other"])
+    assert res.exit_code != 0 and "native" in res.output and "langgraph" in res.output
+
+
+def test_run_langgraph_backend(monkeypatch):
+    pytest.importorskip("langgraph.graph")
+    monkeypatch.setattr(cli, "OpenAICompatLLM", lambda: MockLLM([{"content": "graph answer"}]))
+    res = runner.invoke(cli.app, ["run", "task", "--backend", "langgraph"])
+    assert res.exit_code == 0, res.output
+    assert "graph answer" in res.output
+
+
+def test_run_langgraph_without_extra(monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def missing_langgraph(name, *args, **kwargs):
+        if name == "gta.langgraph_agent":
+            raise ModuleNotFoundError("No module named 'langgraph'", name="langgraph")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_langgraph)
+    res = runner.invoke(cli.app, ["run", "task", "--backend", "langgraph"])
+    assert res.exit_code == 1
+    assert "genomics-tool-agent[langgraph]" in res.output
+
+
 def _fake_report(**over):
     base = {
         "model": "m", "n_rows": 5, "aggregate": {"overall": {"task_success": {"mean": 0.8}}},

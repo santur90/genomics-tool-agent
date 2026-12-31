@@ -41,6 +41,7 @@ Issues = "https://github.com/santur90/genomics-tool-agent/issues"
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "ruff", "build", "twine"]
 rag = ["sentence-transformers"]
+langgraph = ["langgraph>=1.3.6,<2"]
 
 [project.scripts]
 gta = "gta.cli:app"

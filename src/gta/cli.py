@@ -59,14 +59,32 @@ def run(
     max_steps: int = typer.Option(8, help="Maximum agent steps"),
     model: str | None = typer.Option(None, help="Override LLM_MODEL"),
     debug: bool = typer.Option(False, "--debug", help="Show full tracebacks for LLM errors"),
+    backend: str = typer.Option("native", "--backend", help="Agent backend: native or langgraph"),
 ) -> None:
     """Run the agent on a task."""
+    if backend not in {"native", "langgraph"}:
+        raise typer.BadParameter("Choose 'native' or 'langgraph'.", param_hint="--backend")
+    if backend == "langgraph":
+        try:
+            from gta.langgraph_agent import run_langgraph_agent
+        except ModuleNotFoundError as exc:
+            if exc.name != "langgraph":
+                raise
+            console.print(
+                'Install the LangGraph backend with: pip install "genomics-tool-agent[langgraph]"',
+                style="red",
+                markup=False,
+            )
+            raise typer.Exit(1) from exc
+        runner = run_langgraph_agent
+    else:
+        runner = run_agent
     load_env()
     if model:
         os.environ["LLM_MODEL"] = model
     llm = OpenAICompatLLM()
     try:
-        result = run_agent(task, llm, max_steps=max_steps, on_event=_print_event)
+        result = runner(task, llm, max_steps=max_steps, on_event=_print_event)
         if result.llm_error is not None:
             raise result.llm_error
     except LLMError as exc:

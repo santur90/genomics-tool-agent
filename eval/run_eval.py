@@ -21,7 +21,7 @@ import yaml
 
 from eval.graders import grade_task
 from eval.judge import calibrate, judge_answer
-from gta.agent import run_agent
+from gta.agent import get_agent_runner
 from gta.llm import LLM, LLMError, MockLLM, OpenAICompatLLM, QuotaExhausted
 
 TASKS_VERSION = "1.2"
@@ -39,6 +39,7 @@ RUN_METRICS = {
     "n_duplicate_calls",
     "latency_s",
     "tokens",
+    "extra_llm_calls",
     "judge_support",
     "numeric_grounding",
     "hallucinated_number_rate",
@@ -56,6 +57,7 @@ METRICS = [
     "retrieval_used",
     "judge_support",
     "n_steps",
+    "extra_llm_calls",
     "n_duplicate_calls",
     "latency_s",
     "tokens",
@@ -117,7 +119,7 @@ PCT_METRICS = {
     "retrieval_used",
     "judge_support",
 }
-OPTIONAL_METRICS = {"judge_support"}
+OPTIONAL_METRICS = {"judge_support", "extra_llm_calls"}
 HEADERS = {
     "task_success": "success",
     "tool_selection_accuracy": "tool sel.",
@@ -131,6 +133,7 @@ HEADERS = {
     "retrieval_used": "retrieval used",
     "judge_support": "judge support",
     "n_steps": "steps",
+    "extra_llm_calls": "verifier extra LLM calls",
     "n_duplicate_calls": "dup. calls",
     "latency_s": "latency (s)",
     "tokens": "tokens",
@@ -220,7 +223,8 @@ def write_summary(results_dir: Path = RESULTS_DIR) -> None:
             continue
         rep = json.loads(f.read_text())
         if rep.get("model") != "mock":
-            latest.setdefault(rep.get("tasks_version", "1.0"), {})[rep["model"]] = rep
+            label = _model_label(rep["model"], rep.get("backend", "native"))
+            latest.setdefault(rep.get("tasks_version", "1.0"), {})[label] = rep
     rescored = _latest_rescored(results_dir)
     if not latest and not rescored:
         (results_dir / "summary.md").write_text("_No real-model results yet. Run `gta eval --repeats 3`._\n")
@@ -263,8 +267,12 @@ def _latest_rescored(results_dir: Path) -> dict[str, list[dict[str, Any]]]:
         rows = _read_partial(f)
         if rows and rows[0].get("model") != "mock":
             rows.sort(key=lambda r: r["repeat"])
-            out[rows[0]["model"]] = rows
+            out[_model_label(rows[0]["model"], rows[0].get("backend", "native"))] = rows
     return out
+
+
+def _model_label(model: str, backend: str) -> str:
+    return model if backend == "native" else f"{model} [{backend}]"
 
 
 def _saved_result(call: dict[str, Any]) -> dict[str, Any]:
@@ -294,7 +302,16 @@ def _rescore_row(row: dict[str, Any], task: dict[str, Any], truth: dict[str, Any
     )  # fmt: skip
     new = grade_task(task, result, truth)  # type: ignore[arg-type]
     old = row.get("metrics", {})
-    return {k: (old.get(k) if k in RUN_METRICS else v) for k, v in new.items()}
+    return {
+        k: (
+            old.get(k, row.get("extra_llm_calls"))
+            if k == "extra_llm_calls"
+            else old.get(k)
+            if k in RUN_METRICS
+            else v
+        )
+        for k, v in new.items()
+    }
 
 
 def rescore(
@@ -363,17 +380,28 @@ def _read_partial(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
-def _find_partial(results_dir: Path, slug: str) -> Path | None:
-    candidates = sorted(results_dir.glob(f"{slug}_*.partial.jsonl"))
-    return candidates[-1] if candidates else None
+def _find_partial(results_dir: Path, slug: str, model: str, backend: str) -> Path | None:
+    for path in sorted(results_dir.glob(f"{slug}_*.partial.jsonl"), reverse=True):
+        rows = _read_partial(path)
+        if rows and all(
+            row.get("model") == model and row.get("backend", "native") == backend for row in rows
+        ):
+            return path
+    return None
 
 
 def _finalize(
-    rows: list[dict[str, Any]], model: str, partial: Path, n_tasks: int, judge: dict[str, Any] | None = None
+    rows: list[dict[str, Any]],
+    model: str,
+    partial: Path,
+    n_tasks: int,
+    judge: dict[str, Any] | None = None,
+    backend: str = "native",
 ) -> dict[str, Any]:
     repeats = max((r["repeat"] for r in rows), default=-1) + 1
     report = {
         "model": model,
+        "backend": backend,
         "tasks_version": TASKS_VERSION,
         "knowledge_store": knowledge_store_identity(),
         "date": datetime.now().isoformat(timespec="minutes"),
@@ -401,6 +429,7 @@ def run_eval(
     category: str | None = None,
     judge: bool = False,
     judge_llm: LLM | None = None,
+    backend: str = "native",
 ) -> dict[str, Any]:
     """Run tasks `repeats` times, appending each finished row to a .partial.jsonl; write final JSON + summary at the end.
 
@@ -408,6 +437,7 @@ def run_eval(
     With `judge`, an LLM judge is calibrated on eval/judge_calibration.yaml (agreement is reported) and then adds a
     per-answer `judge_support` metric. Knowledge tools always run against the mini fixture.
     """
+    runner = get_agent_runner(backend)
     truth, selected = load_truth(), load_tasks(tasks)
     if category:
         selected = [t for t in selected if t["category"] == category]
@@ -426,10 +456,12 @@ def run_eval(
             )
         model = f"{model} +verifier-{verifier_mode}"  # separate rows, progress file and summary entry
     slug = re.sub(r"[^\w.-]+", "_", model)
+    if backend != "native":
+        slug = f"{backend}--{slug}"
     results_dir.mkdir(parents=True, exist_ok=True)
     partial = (
-        _find_partial(results_dir, slug) if resume else None
-    ) or results_dir / f"{slug}_{datetime.now():%Y%m%d-%H%M}.partial.jsonl"
+        _find_partial(results_dir, slug, model, backend) if resume else None
+    ) or results_dir / f"{slug}_{datetime.now():%Y%m%d-%H%M%S-%f}.partial.jsonl"
     rows = [r for r in _read_partial(partial) if r.get("tasks_version", "1.0") == TASKS_VERSION]
     done = {(r["id"], r["repeat"]) for r in rows}
     quota_hit, failed, ran = False, [], 0
@@ -447,7 +479,7 @@ def run_eval(
                     if ran and sleep:
                         time.sleep(sleep)
                     ran += 1
-                    result = run_agent(task["prompt"], _make_llm(task, mock))
+                    result = runner(task["prompt"], _make_llm(task, mock))
                     if result.stopped == "llm_error":
                         failed.append(f"{task['id']}#{k}")  # not recorded, so --resume retries it
                         continue
@@ -463,6 +495,7 @@ def run_eval(
                         "category": task["category"],
                         "repeat": k,
                         "model": model,
+                        "backend": backend,
                         "tasks_version": TASKS_VERSION,
                         "knowledge_store": store_identity,
                         "termination_reason": result.termination_reason,
@@ -482,7 +515,7 @@ def run_eval(
                     rows.append(row)
         except QuotaExhausted:
             quota_hit = True
-    report = _finalize(rows, model, partial, len(selected), judge_report)
+    report = _finalize(rows, model, partial, len(selected), judge_report, backend)
     done = {(r["id"], r["repeat"]) for r in rows}
     complete = (
         not quota_hit and not failed and all((t["id"], k) in done for t in selected for k in range(repeats))
@@ -510,6 +543,7 @@ def main() -> None:
     ap.add_argument("--tasks")
     ap.add_argument("--category")
     ap.add_argument("--judge", action="store_true")
+    ap.add_argument("--backend", choices=("native", "langgraph"), default="native")
     a = ap.parse_args()
     load_env()
     if a.model:
@@ -522,6 +556,7 @@ def main() -> None:
         resume=a.resume,
         category=a.category,
         judge=a.judge,
+        backend=a.backend,
     )
     if report["quota_exhausted"]:
         print(QUOTA_MESSAGE)

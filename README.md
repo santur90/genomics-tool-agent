@@ -132,7 +132,7 @@ gta run --backend langgraph "Inspect data/rnaseq/counts.tsv"
 
 The default remains `--backend native`. The LangGraph backend uses the same LLM configuration,
 tool registry, sandbox, traces, step limit and optional `GTA_VERIFIER=rules` revision as the
-native agent. The benchmark command currently uses the native backend.
+native agent.
 
 ### Multi-tool retrieval example
 
@@ -201,6 +201,9 @@ Ids that appear verbatim in the user's own prompt are not counted as citations (
 
 ```bash
 gta eval --mock --repeats 1                    # scripted answers; validates the harness, NOT a model score
+gta eval --mock --backend langgraph --repeats 1 # compare the two backends without LLM API calls
+gta eval --backend native --repeats 1          # real model baseline
+gta eval --backend langgraph --repeats 1       # real model, same task set and configuration
 gta eval --repeats 1 --sleep 1                 # real model from .env
 gta eval --category rag --repeats 3 --resume   # one category, resume after quota stops
 gta eval --model "<model id>"                  # override LLM_MODEL
@@ -208,6 +211,10 @@ gta eval --rescore <file>.done.jsonl           # recompute metrics offline from 
 ```
 
 Each result row stores the tasks version, the pinned knowledge store (path and raw-file sha256), and every tool call with its arguments and error. Mock runs are not model results and are not reported below.
+Each run also records its backend; reports and resumable files are kept separate for each backend. The
+`verifier extra LLM calls` metric counts calls made during verifier revisions, not all model calls.
+Compare real-model runs with matching model, task version, fixture, verifier and repeat settings;
+mock scripts check execution parity but cannot establish whether a real model will behave identically.
 
 ---
 

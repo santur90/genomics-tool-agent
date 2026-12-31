@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from gta import __version__, doctor
-from gta.agent import run_agent
+from gta.agent import AgentResult, get_agent_runner
 from gta.llm import LLMError, OpenAICompatLLM, QuotaExhausted, load_env
 from gta.sandbox import PROJECT_ROOT
 
@@ -37,6 +38,22 @@ def main(
 
 
 console = Console()
+
+
+def _agent_runner(backend: str) -> Callable[..., AgentResult]:
+    try:
+        return get_agent_runner(backend)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--backend") from exc
+    except ModuleNotFoundError as exc:
+        if exc.name != "langgraph":
+            raise
+        console.print(
+            'Install the LangGraph backend with: pip install "genomics-tool-agent[langgraph]"',
+            style="red",
+            markup=False,
+        )
+        raise typer.Exit(1) from exc
 
 
 def _print_event(event: dict[str, Any]) -> None:
@@ -62,23 +79,7 @@ def run(
     backend: str = typer.Option("native", "--backend", help="Agent backend: native or langgraph"),
 ) -> None:
     """Run the agent on a task."""
-    if backend not in {"native", "langgraph"}:
-        raise typer.BadParameter("Choose 'native' or 'langgraph'.", param_hint="--backend")
-    if backend == "langgraph":
-        try:
-            from gta.langgraph_agent import run_langgraph_agent
-        except ModuleNotFoundError as exc:
-            if exc.name != "langgraph":
-                raise
-            console.print(
-                'Install the LangGraph backend with: pip install "genomics-tool-agent[langgraph]"',
-                style="red",
-                markup=False,
-            )
-            raise typer.Exit(1) from exc
-        runner = run_langgraph_agent
-    else:
-        runner = run_agent
+    runner = _agent_runner(backend)
     load_env()
     if model:
         os.environ["LLM_MODEL"] = model
@@ -122,6 +123,7 @@ def eval_cmd(
         help="Also have an LLM judge check each answer sentence against tool outputs "
         "(calibrated on eval/judge_calibration.yaml first; judge model: LLM_JUDGE_MODEL or LLM_MODEL)",
     ),
+    backend: str = typer.Option("native", "--backend", help="Agent backend: native or langgraph"),
     rescore: Path | None = typer.Option(  # noqa: B008
         None,
         "--rescore",
@@ -170,8 +172,16 @@ def eval_cmd(
         console.print(f"{n} of {len(diffs)} rows changed success. Rescored rows: {out}", markup=False)
         return
 
+    _agent_runner(backend)
     report = run_eval(
-        mock=mock, repeats=repeats, tasks=tasks, sleep=sleep, resume=resume, category=category, judge=judge
+        mock=mock,
+        repeats=repeats,
+        tasks=tasks,
+        sleep=sleep,
+        resume=resume,
+        category=category,
+        judge=judge,
+        backend=backend,
     )
     if report.get("judge"):
         j = report["judge"]
@@ -181,7 +191,8 @@ def eval_cmd(
         )
     if report["aggregate"]:
         console.print(
-            f"model={report['model']}  rows={report['n_rows']}  success={report['aggregate']['overall']['task_success']['mean']:.2f}"
+            f"backend={backend}  model={report['model']}  rows={report['n_rows']}  "
+            f"success={report['aggregate']['overall']['task_success']['mean']:.2f}"
         )
     if report["failed"]:
         console.print(

@@ -428,3 +428,22 @@ def run_agent(
     if mode == "off":
         return result
     return _verify_and_revise(task, llm, result, max_steps, trace_dir, on_event)
+
+
+def get_agent_runner(backend: str) -> Callable[..., AgentResult]:
+    """Select an agent backend, loading the optional LangGraph dependency only when needed."""
+    if backend == "native":
+        return run_agent
+    if backend == "langgraph":
+        try:
+            from gta.langgraph_agent import run_langgraph_agent
+        except ModuleNotFoundError as exc:
+            if exc.name != "langgraph":
+                raise
+            raise ModuleNotFoundError(
+                'Install the optional backend with: pip install "genomics-tool-agent[langgraph]"',
+                name="langgraph",
+            ) from exc
+
+        return run_langgraph_agent
+    raise ValueError(f"unknown agent backend: {backend!r} (use 'native' or 'langgraph')")

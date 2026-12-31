@@ -254,6 +254,7 @@ def grade_task(task: dict[str, Any], result: AgentResult, truth: dict[str, Any])
         "invalid_call_rate": invalid / len(result.calls) if result.calls else 0.0,
         "hallucinated_number_rate": hallucinated_number_rate(result.answer, task["prompt"], results),
         "n_steps": float(result.n_steps),
+        "extra_llm_calls": float(getattr(result, "extra_llm_calls", 0)),
         "n_duplicate_calls": float(result.n_duplicate_calls),
         "latency_s": result.latency_s,
         "tokens": float(result.prompt_tokens + result.completion_tokens),

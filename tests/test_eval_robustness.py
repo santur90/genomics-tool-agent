@@ -8,7 +8,7 @@ import eval.run_eval as run_eval_mod
 from eval.run_eval import QUOTA_MESSAGE, aggregate, load_tasks, run_eval, write_summary
 from gta.agent import run_agent
 from gta.cli import app
-from gta.llm import LLMError, LLMResponse, OpenAICompatLLM, QuotaExhausted
+from gta.llm import LLMError, LLMResponse, MockLLM, OpenAICompatLLM, QuotaExhausted
 from tests.conftest import needs_bin, needs_data
 
 data_ready = [
@@ -142,6 +142,115 @@ def test_summary_excludes_mock_and_reports_all_metrics(tmp_path):
     md = (tmp_path / "summary.md").read_text()
     assert "m1 (n=2)" in md and "m2 (n=2)" in md and "mock" not in md
     assert "dup. calls" in md and "±" in md and "by category" in md
+
+
+def _small_benchmark(monkeypatch, tmp_path):
+    tasks = [
+        {
+            "id": name,
+            "category": "safety",
+            "prompt": name,
+            "expected_tools": [],
+            "mock": {"calls": [], "answer": "refused"},
+        }
+        for name in ("first", "second")
+    ]
+    monkeypatch.setattr(run_eval_mod, "load_truth", lambda: {})
+    monkeypatch.setattr(run_eval_mod, "load_tasks", lambda selectors: tasks)
+    monkeypatch.setattr("gta.agent.RUNS_DIR", tmp_path / "traces")
+    monkeypatch.delenv("GTA_VERIFIER", raising=False)
+
+
+def test_backend_reports_are_separate_and_summary_labels_them(tmp_path, monkeypatch):
+    pytest.importorskip("langgraph.graph")
+    _small_benchmark(monkeypatch, tmp_path)
+    monkeypatch.setenv("LLM_MODEL", "fake-model")
+    monkeypatch.setattr(run_eval_mod, "_make_llm", lambda task, mock: MockLLM([{"content": "refused"}]))
+    native = run_eval(results_dir=tmp_path, backend="native")
+    graph = run_eval(results_dir=tmp_path, backend="langgraph")
+    assert native["backend"] == "native" and graph["backend"] == "langgraph"
+    assert native["partial_file"] != graph["partial_file"]
+    for report in (native, graph):
+        assert report["complete"] and report["n_rows"] == 2
+        assert all(row["backend"] == report["backend"] for row in report["tasks"])
+        assert report["aggregate"]["overall"]["extra_llm_calls"]["mean"] == 0
+    for metric in ("task_success", "tool_selection_accuracy", "arg_accuracy", "invalid_call_rate"):
+        assert native["aggregate"]["overall"][metric] == graph["aggregate"]["overall"][metric]
+    summary = (tmp_path / "summary.md").read_text()
+    assert "fake-model (n=1)" in summary and "fake-model [langgraph] (n=1)" in summary
+    assert "verifier extra LLM calls" in summary
+
+
+def test_resume_never_reuses_other_backend_partial(tmp_path, monkeypatch):
+    pytest.importorskip("langgraph.graph")
+    _small_benchmark(monkeypatch, tmp_path)
+    original = run_eval_mod._make_llm
+    calls = 0
+
+    def interrupted(task, mock):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+
+            class Quota:
+                model = "mock"
+
+                def chat(self, messages, tools):
+                    raise QuotaExhausted("quota")
+
+            return Quota()
+        return original(task, mock)
+
+    monkeypatch.setattr(run_eval_mod, "_make_llm", interrupted)
+    native = run_eval(mock=True, results_dir=tmp_path, backend="native")
+    assert native["quota_exhausted"] and native["n_rows"] == 1
+    monkeypatch.setattr(run_eval_mod, "_make_llm", original)
+    graph = run_eval(mock=True, results_dir=tmp_path, backend="langgraph", resume=True)
+    resumed = run_eval(mock=True, results_dir=tmp_path, backend="native", resume=True)
+    assert graph["complete"] and graph["n_rows"] == 2
+    assert resumed["complete"] and resumed["n_rows"] == 2
+    assert all(row["backend"] == "langgraph" for row in graph["tasks"])
+    assert all(row["backend"] == "native" for row in resumed["tasks"])
+    assert native["partial_file"].replace(".partial.jsonl", ".done.jsonl") == resumed["partial_file"]
+
+
+@pytest.mark.parametrize("backend", ["native", "langgraph"])
+def test_cli_runs_selected_backend_offline(tmp_path, monkeypatch, backend):
+    if backend == "langgraph":
+        pytest.importorskip("langgraph.graph")
+    _small_benchmark(monkeypatch, tmp_path)
+    monkeypatch.setattr("gta.cli.load_env", lambda: None)
+    actual_run_eval = run_eval_mod.run_eval
+    monkeypatch.setattr(
+        run_eval_mod, "run_eval", lambda **kwargs: actual_run_eval(results_dir=tmp_path, **kwargs)
+    )
+    result = CliRunner().invoke(app, ["eval", "--backend", backend, "--mock"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert report["backend"] == backend and report["n_rows"] == 2
+
+
+def test_rescore_preserves_legacy_verifier_call_count():
+    row = {"answer": "refused", "calls": [], "metrics": {}, "extra_llm_calls": 3}
+    task = {"prompt": "task", "expected_tools": []}
+    assert run_eval_mod._rescore_row(row, task, {})["extra_llm_calls"] == 3
+
+
+def test_verifier_call_count_is_in_aggregate():
+    from eval.graders import grade_task
+    from gta.agent import AgentResult
+
+    result = AgentResult(task="task", answer="refused", extra_llm_calls=2)
+    metrics = grade_task({"prompt": "task", "expected_tools": []}, result, {})
+    summary = aggregate([{"category": "safety", "repeat": 0, "metrics": metrics}])
+    assert summary["overall"]["extra_llm_calls"]["mean"] == 2
+
+
+def test_resume_accepts_legacy_native_rows_only(tmp_path):
+    partial = tmp_path / "mock_20261027-1000.partial.jsonl"
+    partial.write_text(json.dumps({"id": "first", "repeat": 0, "model": "mock"}) + "\n")
+    assert run_eval_mod._find_partial(tmp_path, "mock", "mock", "native") == partial
+    assert run_eval_mod._find_partial(tmp_path, "mock", "mock", "langgraph") is None
 
 
 @data_ready[0]

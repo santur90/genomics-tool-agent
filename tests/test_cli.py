@@ -120,9 +120,35 @@ def test_eval_forwards_options_and_reports(monkeypatch):
         "resume": True,
         "category": "safety",
         "judge": False,
+        "backend": "native",
     }
     assert os.environ["LLM_MODEL"] == "abc"
     assert "success=0.80" in res.output and "Results written" in res.output
+
+
+def test_eval_forwards_langgraph_backend(monkeypatch):
+    pytest.importorskip("langgraph.graph")
+    got = {}
+    _patch_eval(monkeypatch, _fake_report(), got)
+    res = runner.invoke(cli.app, ["eval", "--backend", "langgraph", "--mock"])
+    assert res.exit_code == 0, res.output
+    assert got["backend"] == "langgraph"
+
+
+def test_eval_rejects_unknown_backend(monkeypatch):
+    _patch_eval(monkeypatch, _fake_report())
+    res = runner.invoke(cli.app, ["eval", "--backend", "other"])
+    assert res.exit_code != 0 and "native" in res.output and "langgraph" in res.output
+
+
+def test_eval_langgraph_without_extra(monkeypatch):
+    def missing(backend):
+        raise ModuleNotFoundError("missing", name="langgraph")
+
+    monkeypatch.setattr(cli, "get_agent_runner", missing)
+    _patch_eval(monkeypatch, _fake_report())
+    res = runner.invoke(cli.app, ["eval", "--backend", "langgraph"])
+    assert res.exit_code == 1 and "genomics-tool-agent[langgraph]" in res.output
 
 
 def test_eval_warns_about_failed_tasks(monkeypatch):
